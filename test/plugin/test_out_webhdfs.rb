@@ -183,16 +183,19 @@ class WebHDFSOutputTest < Test::Unit::TestCase
       assert_equal '/hdfs/testing.node.local/file.%Y%m%d%H.log', d.instance.path
     end
 
-    data("${uuid:hostname}" => "/hdfs/path/file.${uuid:hostname}.log",
-         "%{uuid:timestamp}" => "/hdfs/path/file.%{uuid:timestamp}.log",
-         "__UUID_HOSTNAME__" => "/hdfs/path/file.__UUID_HOSTNAME__.log")
-    test "obsoleted uuid placeholders raise ConfigError" do |path|
+    data("${uuid:hostname}" => ["/hdfs/path/file.${uuid:hostname}.log", "${uuid:hostname}"],
+         "%{uuid:timestamp}" => ["/hdfs/path/file.%{uuid:timestamp}.log", "%{uuid:timestamp}"],
+         "__UUID_HOSTNAME__" => ["/hdfs/path/file.__UUID_HOSTNAME__.log", "__UUID_HOSTNAME__"],
+         "multiple" => ["/hdfs/path/${uuid:hostname}/file.%{uuid:timestamp}.log",
+                        "${uuid:hostname}, %{uuid:timestamp}"])
+    test "obsoleted uuid placeholders raise ConfigError" do |(path, placeholders)|
       conf = config_element(
         "ROOT", "", {
           "namenode" => "server.local:50070",
           "path" => path
         })
-      assert_raise Fluent::ConfigError.new("there are unsupported placeholders in path.") do
+      assert_raise Fluent::ConfigError.new(
+        "there are unsupported placeholders in path: #{placeholders}") do
         create_driver(conf)
       end
     end

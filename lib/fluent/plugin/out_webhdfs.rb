@@ -330,13 +330,12 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
       end
     end
 
-    if UUID_OTHER_PLACEHOLDERS_OBSOLETED.any?{|ph| path.include?(ph) }
-      UUID_OTHER_PLACEHOLDERS_OBSOLETED.each do |ph|
-        if path.include?(ph)
-          log.error "configuration placeholder #{ph} is now unsupported by webhdfs output plugin."
-        end
+    unsupported = UUID_OTHER_PLACEHOLDERS_OBSOLETED.select{|ph| path.include?(ph) }
+    unless unsupported.empty?
+      unsupported.each do |ph|
+        log.error "configuration placeholder #{ph} is now unsupported by webhdfs output plugin."
       end
-      raise Fluent::ConfigError, "there are unsupported placeholders in path."
+      raise Fluent::ConfigError, "there are unsupported placeholders in path: #{unsupported.join(', ')}"
     end
   end
 
