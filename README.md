@@ -222,7 +222,7 @@ And you can also specify to retry known hdfs errors (such like `LeaseExpiredExce
 ### Performance notifications
 
 Writing data on HDFS single file from 2 or more fluentd nodes, makes many bad blocks of HDFS. If you want to run 2 or more fluentd nodes with fluent-plugin-webhdfs, you should configure 'path' for each node.
-To include hostname, `#{Socket.gethostname}` is available in Fluentd configuration string literals by ruby expression (in `"..."` strings). This plugin also supports `${uuid}` placeholder to include random uuid in paths.
+To include hostname, `#{Socket.gethostname}` is available in Fluentd configuration string literals by ruby expression (in `"..."` strings). This plugin also supports `%{uuid}` placeholder to include random uuid in paths.
 
 For hostname:
 
@@ -239,7 +239,7 @@ Or with random filename (to avoid duplicated file name only):
       @type webhdfs
       host namenode.your.cluster.local
       port 50070
-      path /log/access/%Y%m%d/${uuid}.log
+      path /log/access/%Y%m%d/%{uuid}.log
     </match>
 
 With configurations above, you can handle all of files of `/log/access/20120820/*` as specified timeslice access logs.
@@ -249,7 +249,7 @@ For high load cluster nodes, you can specify timeouts for HTTP requests.
     <match access.**>
 	  @type webhdfs
 	  namenode master.your.cluster.local:50070
-      path /log/access/%Y%m%d/${hostname}.log
+      path "/log/access/%Y%m%d/#{Socket.gethostname}.log"
 	  open_timeout 180 # [sec] default: 30
 	  read_timeout 180 # [sec] default: 60
     </match>
@@ -264,7 +264,7 @@ If you were using unstable NameNodes and have wanted to ignore NameNode errors o
       @type webhdfs
       host namenode.your.cluster.local
       port 50070
-      path /log/access/%Y%m%d/${hostname}.log
+      path "/log/access/%Y%m%d/#{Socket.gethostname}.log"
       ignore_start_check_error true
     </match>
 
