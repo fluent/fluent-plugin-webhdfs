@@ -525,4 +525,82 @@ class WebHDFSOutputTest < Test::Unit::TestCase
       end
     end
   end
+
+  sub_test_case "format failure handling" do
+    # An ASCII-8BIT string with an incomplete UTF-8 multi-byte sequence.
+    # JSON.generate (the formatter backend when Oj is not installed) raises
+    # JSON::GeneratorError for this input.
+    def broken_record
+      { "message" => "\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81".force_encoding("ASCII-8BIT") }
+    end
+
+    def create_json_driver(conf_params = {})
+      conf = config_element(
+        "ROOT", "", {
+          "host" => "namenode.local",
+          "path" => "/hdfs/path/file.%Y%m%d.log"
+        }.merge(conf_params), [
+          config_element("format", "", { "@type" => "json", "json_parser" => "json" }, [])
+        ])
+      create_driver(conf)
+    end
+
+    test "record that fails formatting is routed to @ERROR and not written to the chunk" do
+      d = create_json_driver
+      time = event_time("2017-01-24 13:10:30 -0700")
+      record = broken_record
+
+      result = d.instance.format("test.now", time, record)
+
+      assert_nil result
+
+      error_events = d.error_events
+      assert_equal 1, error_events.size
+      tag, t, rec, err = error_events.first
+      assert_equal "test.now", tag
+      assert_equal time, t
+      assert_equal record, rec
+      assert_equal JSON::GeneratorError, err.class
+
+      logs = d.instance.log.out.logs
+      assert_true logs.any? { |log| log.include?("[warn]") && log.include?("sending the record to @ERROR") }
+    end
+
+    test "suppress_log_broken_string suppresses the warning log but still routes to @ERROR" do
+      d = create_json_driver("suppress_log_broken_string" => "true")
+      time = event_time("2017-01-24 13:10:30 -0700")
+      record = broken_record
+
+      result = d.instance.format("test.now", time, record)
+
+      assert_nil result
+
+      error_events = d.error_events
+      assert_equal 1, error_events.size
+      tag, t, rec, err = error_events.first
+      assert_equal "test.now", tag
+      assert_equal record, rec
+      assert_equal JSON::GeneratorError, err.class
+
+      logs = d.instance.log.out.logs
+      assert_false logs.any? { |log| log.include?("unexpected error while formatting events") }
+    end
+
+    test "well-formed records are formatted normally" do
+      conf = config_element(
+        "ROOT", "", {
+          "host" => "namenode.local",
+          "path" => "/hdfs/path/file.%Y%m%d.log"
+        }, [
+          config_element("format", "", { "@type" => "json", "json_parser" => "json", "newline" => "lf" }, [])
+        ])
+      d = create_driver(conf)
+      time = event_time("2017-01-24 13:10:30 -0700")
+
+      result = d.instance.format("test.now", time, { "message" => "hello" })
+
+      assert_equal "{\"message\":\"hello\"}\n", result
+      assert_empty d.error_events
+    end
+  end
 end

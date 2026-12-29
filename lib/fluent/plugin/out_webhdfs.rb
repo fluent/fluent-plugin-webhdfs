@@ -10,7 +10,7 @@ require 'securerandom'
 class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
   Fluent::Plugin.register_output('webhdfs', self)
 
-  helpers :inject, :formatter, :compat_parameters
+  helpers :inject, :formatter, :compat_parameters, :event_emitter
 
   desc 'WebHDFS/HttpFs host'
   config_param :host, :string, default: nil
@@ -400,11 +400,12 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
     end
     line << "\n" if @end_with_newline && !line.end_with?("\n")
     line
-  rescue => e # remove this clause when @suppress_log_broken_string is obsoleted
+  rescue => e
     unless @suppress_log_broken_string
-      log.info "unexpected error while formatting events, ignored", tag: tag, record: record, error: e
+      log.warn "unexpected error while formatting events, sending the record to @ERROR", tag: tag, record: record, error: e
     end
-    ''
+    router.emit_error_event(tag, time, record, e)
+    nil
   end
 
   def write(chunk)
