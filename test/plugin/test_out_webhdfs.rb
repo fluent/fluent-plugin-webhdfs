@@ -316,6 +316,23 @@ class WebHDFSOutputTest < Test::Unit::TestCase
       assert_raise(WebHDFS::ServerError) { write_chunk(d) }
       assert_equal "nn1.local", d.instance.instance_variable_get(:@client).host
     end
+
+    test "uses the standby namenode from the first write when only the standby is available at start" do
+      d = create_driver(CONFIG_STANDBY)
+      active = d.instance.instance_variable_get(:@client)
+      standby = d.instance.instance_variable_get(:@client_standby)
+      stub(active).list("/") { raise WebHDFS::ServerError, "Failed to connect to host nn1.local:50070" }
+      dont_allow(active).stat
+      stub(standby).list("/") { [] }
+      stub(standby).stat { raise WebHDFS::FileNotFoundError, "not found" }
+      mock(standby).create("/hdfs/path/file.20120718.log", anything).once
+
+      d.run do
+        assert_equal "/hdfs/path/file.20120718.log", write_chunk(d)
+      end
+      assert_equal "nn2.local", d.instance.instance_variable_get(:@client).host
+      assert_equal "nn1.local", d.instance.instance_variable_get(:@client_standby).host
+    end
   end
 
   sub_test_case "sub section configuration" do
