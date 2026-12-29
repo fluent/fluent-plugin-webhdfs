@@ -145,7 +145,7 @@ With kerberos authentication:
       host namenode.your.cluster.local
       port 50070
       path /path/on/hdfs/access.log.%Y%m%d_%H.log
-      username hdfsuser # required by renew_kerberos_delegation_token
+      username hdfsuser # Hadoop short name of the Kerberos principal, required by renew_kerberos_delegation_token
       kerberos true
       kerberos_keytab /path/to/keytab # if needed
       renew_kerberos_delegation_token true # if needed
