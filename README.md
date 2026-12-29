@@ -130,11 +130,11 @@ With ssl:
       path /path/on/hdfs/access.log.%Y%m%d_%H.log
       ssl true
       ssl_ca_file /path/to/ca_file.pem   # if needed
-      ssl_verify_mode peer               # if needed (peer or none)
+      ssl_verify_mode peer               # peer or none (default: none)
     </match>
 
 Here `ssl_verify_mode peer` means to verify the server's certificate.
-You can turn off it by setting `ssl_verify_mode none`. The default is `peer`.
+The default is `none`, which does not verify the certificate even if `ssl_ca_file` is set.
 See [net/http](http://www.ruby-doc.org/stdlib-2.1.3/libdoc/net/http/rdoc/Net/HTTP.html)
 and [openssl](http://www.ruby-doc.org/stdlib-2.1.3/libdoc/openssl/rdoc/OpenSSL.html) documentation for further details.
 
@@ -145,6 +145,7 @@ With kerberos authentication:
       host namenode.your.cluster.local
       port 50070
       path /path/on/hdfs/access.log.%Y%m%d_%H.log
+      username hdfsuser # required by renew_kerberos_delegation_token
       kerberos true
       kerberos_keytab /path/to/keytab # if needed
       renew_kerberos_delegation_token true # if needed
