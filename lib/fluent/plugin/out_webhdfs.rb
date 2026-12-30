@@ -269,6 +269,7 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
     end
     if @client_standby && namenode_available(@client_standby)
       log.info "webhdfs connection confirmed: #{@standby_namenode_host}:#{@standby_namenode_port}"
+      namenode_failover
       return
     end
 
