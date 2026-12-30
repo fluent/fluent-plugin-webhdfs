@@ -64,7 +64,7 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
 
   desc 'Use kerberos authentication or not'
   config_param :kerberos, :bool, default: false
-  desc 'Keytab passed to webhdfs. This setting alone does not obtain a Kerberos client ticket.'
+  desc 'Keytab passed to webhdfs. It is not used to obtain a Kerberos client ticket.'
   config_param :kerberos_keytab, :string, default: nil
   desc 'Use delegation token while upload webhdfs or not'
   config_param :renew_kerberos_delegation_token, :bool, default: false

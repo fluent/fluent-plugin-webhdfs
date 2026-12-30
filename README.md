@@ -151,14 +151,18 @@ With Kerberos authentication:
     </match>
 
 Install the [`gssapi` gem](https://github.com/kzk/webhdfs#for-kerberos-authentication).
-The plugin connects to WebHDFS as a client. Setting `kerberos_keytab` alone
-does not obtain a client ticket. If the credential cache is empty, the
-startup check can fail with `No credentials were supplied`.
+The plugin connects to WebHDFS as a client. `kerberos_keytab` is not used to
+obtain a client ticket. If the credential cache is empty, the startup check
+can fail with `No credentials were supplied`.
 
 Run `kinit` as the user running Fluentd and make sure Fluentd uses the same
-credential cache. Alternatively, with [MIT Kerberos](https://web.mit.edu/kerberos/krb5-latest/doc/basic/keytab_def.html#default-client-keytab),
-set the following environment variable for the Fluentd process so it can
-obtain an initial ticket from a keytab without `kinit`:
+credential cache. The ticket expires, so run `kinit` again before that. For
+example, run `kinit -kt /path/to/keytab hdfsuser@EXAMPLE.COM` from cron.
+`renew_kerberos_delegation_token` does not renew this ticket.
+
+Alternatively, with [MIT Kerberos](https://web.mit.edu/kerberos/krb5-latest/doc/basic/keytab_def.html#default-client-keytab),
+set the following environment variable for the Fluentd process. The Kerberos
+library then gets tickets from the keytab as needed, without `kinit`:
 
     KRB5_CLIENT_KTNAME=/path/to/keytab
 
