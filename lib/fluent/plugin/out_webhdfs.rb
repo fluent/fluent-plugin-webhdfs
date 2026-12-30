@@ -2,6 +2,7 @@
 
 require 'fluent/plugin/output'
 require 'fluent/config/element'
+require 'fluent/engine'
 
 require 'webhdfs'
 require 'tempfile'
@@ -10,7 +11,7 @@ require 'securerandom'
 class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
   Fluent::Plugin.register_output('webhdfs', self)
 
-  helpers :inject, :formatter, :compat_parameters, :event_emitter
+  helpers :inject, :formatter, :compat_parameters
 
   desc 'WebHDFS/HttpFs host'
   config_param :host, :string, default: nil
@@ -106,6 +107,9 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
     @header_separator = @field_separator = nil # TODO: deprecated
     @write_failures = 0
     @write_failures_mutex = Mutex.new
+    # Per-thread, per-instance flag to detect re-entry from our own
+    # emit_error_event call (see #format).
+    @emit_error_event_thread_key = :"webhdfs_emit_error_event_#{object_id}"
   end
 
   def configure(conf)
@@ -366,45 +370,67 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
   end
 
   def format(tag, time, record)
+    # Keep the original tag and record untouched: on failure they are sent
+    # to @ERROR, and other stores of a copy share the same record object.
+    formatted_tag = tag
     if @remove_prefix # TODO: remove when it's obsoleted
-      if tag.start_with?(@remove_prefix_actual)
-        if tag.length > @remove_prefix_actual_length
-          tag = tag[@remove_prefix_actual_length..-1]
+      if formatted_tag.start_with?(@remove_prefix_actual)
+        if formatted_tag.length > @remove_prefix_actual_length
+          formatted_tag = formatted_tag[@remove_prefix_actual_length..-1]
         else
-          tag = @default_tag
+          formatted_tag = @default_tag
         end
-      elsif tag.start_with?(@remove_prefix)
-        if tag == @remove_prefix
-          tag = @default_tag
+      elsif formatted_tag.start_with?(@remove_prefix)
+        if formatted_tag == @remove_prefix
+          formatted_tag = @default_tag
         else
-          tag = tag.sub(@remove_prefix, '')
+          formatted_tag = formatted_tag.sub(@remove_prefix, '')
         end
       end
     end
 
+    formatted_record = record
     if @null_value # TODO: remove when it's obsoleted
-      check_keys = (record.keys + @null_convert_keys).uniq
+      formatted_record = record.dup
+      check_keys = (formatted_record.keys + @null_convert_keys).uniq
       check_keys.each do |key|
-        record[key] = @null_value if record[key].nil?
+        formatted_record[key] = @null_value if formatted_record[key].nil?
       end
     end
 
     if @using_formatter_config
-      record = inject_values_to_record(tag, time, record)
-      line = @formatter.format(tag, time, record)
+      formatted_record = inject_values_to_record(formatted_tag, time, formatted_record)
+      line = @formatter.format(formatted_tag, time, formatted_record)
     else # TODO: remove when it's obsoleted
       time_str = @output_include_time ? @time_formatter.call(time) + @header_separator : ''
-      tag_str = @output_include_tag ? tag + @header_separator : ''
-      record_str = @formatter.format(tag, time, record)
+      tag_str = @output_include_tag ? formatted_tag + @header_separator : ''
+      record_str = @formatter.format(formatted_tag, time, formatted_record)
       line = time_str + tag_str + record_str
     end
     line << "\n" if @end_with_newline && !line.end_with?("\n")
     line
   rescue => e
-    unless @suppress_log_broken_string
-      log.warn "unexpected error while formatting events, sending the record to @ERROR", tag: tag, record: record, error: e
+    # TODO: remove this line when @suppress_log_broken_string is obsoleted
+    return nil if @suppress_log_broken_string
+
+    router = context_router
+    if router.nil? ||
+       router.equal?(Fluent::Engine.root_agent&.error_collector) ||
+       Thread.current.thread_variable_get(@emit_error_event_thread_key)
+      # This output is in <label @ERROR> (directly, or via a relabel back to
+      # this output): emitting the record again would recurse until
+      # SystemStackError, so log the failure and drop the record.
+      log.warn "unexpected error while formatting events, ignored", tag: tag, record: record, error: e
+      return nil
     end
-    router.emit_error_event(tag, time, record, e)
+
+    begin
+      Thread.current.thread_variable_set(@emit_error_event_thread_key, true)
+      # RootAgent#emit_error_event logs the failure itself.
+      router.emit_error_event(tag, time, record.dup, e)
+    ensure
+      Thread.current.thread_variable_set(@emit_error_event_thread_key, nil)
+    end
     nil
   end
 

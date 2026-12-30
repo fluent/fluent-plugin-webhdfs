@@ -284,6 +284,24 @@ With unstable datanodes that frequently downs, appending over WebHDFS may produc
 
 `out_webhdfs` creates new files on hdfs per flush of fluentd, with chunk id. You shouldn't care broken files from append operations.
 
+### Notes on `<label @ERROR>`
+
+When a record cannot be formatted, this plugin sends the record to `<label @ERROR>` instead of dropping it. The output in `<label @ERROR>` must be able to format the failed record. If its format fails again, Fluentd sends the record to `@ERROR` again and again, and the worker stops with `SystemStackError`.
+
+For example, `@type file` with its default format fails for such a record, so don't use it as-is in `<label @ERROR>`. Use a format that can handle the failed record, e.g. `@type ltsv`:
+
+    <label @ERROR>
+      <match **>
+        @type file
+        path /var/log/fluent/error.log
+        <format>
+          @type ltsv
+        </format>
+      </match>
+    </label>
+
+This loop is caused by Fluentd itself, not by this plugin: two `@type file` outputs without webhdfs do the same thing.
+
 ## TODO
 
 * patches welcome!
