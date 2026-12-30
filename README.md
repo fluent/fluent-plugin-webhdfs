@@ -138,7 +138,7 @@ The default is `none`, which does not verify the certificate even if `ssl_ca_fil
 See [net/http](http://www.ruby-doc.org/stdlib-2.1.3/libdoc/net/http/rdoc/Net/HTTP.html)
 and [openssl](http://www.ruby-doc.org/stdlib-2.1.3/libdoc/openssl/rdoc/OpenSSL.html) documentation for further details.
 
-With kerberos authentication:
+With Kerberos authentication:
 
     <match access.**>
       @type webhdfs
@@ -147,11 +147,20 @@ With kerberos authentication:
       path /path/on/hdfs/access.log.%Y%m%d_%H.log
       username hdfsuser # Hadoop short name of the Kerberos principal, required by renew_kerberos_delegation_token
       kerberos true
-      kerberos_keytab /path/to/keytab # if needed
       renew_kerberos_delegation_token true # if needed
     </match>
 
-NOTE: You need to install `gssapi` gem for kerberos. See https://github.com/kzk/webhdfs#for-kerberos-authentication
+Install the [`gssapi` gem](https://github.com/kzk/webhdfs#for-kerberos-authentication).
+The plugin connects to WebHDFS as a client. Setting `kerberos_keytab` alone
+does not obtain a client ticket. If the credential cache is empty, the
+startup check can fail with `No credentials were supplied`.
+
+Run `kinit` as the user running Fluentd and make sure Fluentd uses the same
+credential cache. Alternatively, with [MIT Kerberos](https://web.mit.edu/kerberos/krb5-latest/doc/basic/keytab_def.html#default-client-keytab),
+set the following environment variable for the Fluentd process so it can
+obtain an initial ticket from a keytab without `kinit`:
+
+    KRB5_CLIENT_KTNAME=/path/to/keytab
 
 If you want to compress data before storing it:
 
