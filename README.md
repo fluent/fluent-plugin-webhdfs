@@ -299,7 +299,7 @@ With unstable datanodes that frequently downs, appending over WebHDFS may produc
 
 ### Notes on `<label @ERROR>`
 
-When a record cannot be formatted, this plugin sends the record to `<label @ERROR>` instead of dropping it. The output in `<label @ERROR>` must be able to format the failed record. If its format fails again, Fluentd sends the record to `@ERROR` again and again, and the worker stops with `SystemStackError`.
+When a record cannot be formatted, this plugin sends the record to `<label @ERROR>` instead of dropping it. The filters and the output in `<label @ERROR>` must be able to handle the failed record. If one of them raises an error, Fluentd sends the record to `@ERROR` again and again, and the worker stops with `SystemStackError`.
 
 For example, `@type file` with its default format fails for such a record, so don't use it as-is in `<label @ERROR>`. Use a format that can handle the failed record, e.g. `@type hash`:
 
