@@ -433,9 +433,10 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
     begin
       Thread.current.thread_variable_set(EMIT_ERROR_EVENT_THREAD_KEY, true)
       # RootAgent#emit_error_event logs the failure itself.
-      # tag can be nil or invalid as UTF-8. Filters like record_transformer and match patterns
-      # fail with such a tag.
-      router.emit_error_event(tag.to_s.scrub, time, record.dup, e)
+      # Filters and match patterns in @ERROR can fail with a tag that is nil, invalid as UTF-8,
+      # or ASCII-8BIT. U+FFFD is not used, because it cannot be joined with ASCII-8BIT values.
+      error_tag = tag.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "?")
+      router.emit_error_event(error_tag, time, record.dup, e)
     ensure
       Thread.current.thread_variable_set(EMIT_ERROR_EVENT_THREAD_KEY, nil)
     end

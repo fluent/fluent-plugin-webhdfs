@@ -657,14 +657,19 @@ class WebHDFSOutputTest < Test::Unit::TestCase
       assert_equal "", tag
     end
 
-    test "invalid bytes in the tag are replaced in the tag sent to @ERROR" do
+    data(
+      "invalid UTF-8" => ["app.\xFF", "app.?"],
+      "ASCII-8BIT" => ["app.\xFF".b, "app.?"],
+      "valid UTF-8" => ["app.日本", "app.日本"],
+    )
+    test "the tag sent to @ERROR is valid UTF-8" do |(tag, expected)|
       d = create_json_driver
       router = ErrorEventRouterStub.new
       d.instance.context_router = router
       time = event_time("2017-01-24 13:10:30 -0700")
 
-      assert_nil d.instance.format("app.\xFF", time, broken_record)
-      assert_equal ["app.\uFFFD"], router.error_events.map(&:first)
+      assert_nil d.instance.format(tag, time, broken_record)
+      assert_equal [expected], router.error_events.map(&:first)
     end
 
     test "well-formed records are formatted normally" do
