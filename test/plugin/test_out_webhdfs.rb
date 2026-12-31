@@ -1,4 +1,6 @@
 require 'helper'
+require 'fluent/root_agent'
+require 'fluent/test/log'
 
 class WebHDFSOutputTest < Test::Unit::TestCase
   CONFIG_DEFAULT = config_element("match", "", {"host" => "namenode.local", "path" => "/hdfs/path/file.%Y%m%d.log"})
@@ -16,6 +18,21 @@ class WebHDFSOutputTest < Test::Unit::TestCase
 
   def create_driver(conf)
     Fluent::Test::Driver::Output.new(Fluent::Plugin::WebHDFSOutput).configure(conf)
+  end
+
+  # Without the event_emitter helper the test driver does not collect error
+  # events, so tests set this stub on the plugin's context_router instead
+  # (Fluent::Plugin::Base#context_router=).
+  class ErrorEventRouterStub
+    attr_reader :error_events
+
+    def initialize
+      @error_events = []
+    end
+
+    def emit_error_event(tag, time, record, error)
+      @error_events << [tag, time, record, error]
+    end
   end
 
   sub_test_case "default configuration" do
@@ -539,6 +556,311 @@ class WebHDFSOutputTest < Test::Unit::TestCase
 
       assert_raise(Fluent::ConfigError) do
         create_driver(conf)
+      end
+    end
+  end
+
+  sub_test_case "format failure handling" do
+    # An ASCII-8BIT string with an incomplete UTF-8 multi-byte sequence.
+    # JSON.generate (the formatter backend when Oj is not installed) raises
+    # JSON::GeneratorError for this input.
+    def broken_record
+      { "message" => "\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81".force_encoding("ASCII-8BIT") }
+    end
+
+    def create_json_driver(conf_params = {})
+      conf = config_element(
+        "ROOT", "", {
+          "host" => "namenode.local",
+          "path" => "/hdfs/path/file.%Y%m%d.log"
+        }.merge(conf_params), [
+          config_element("format", "", { "@type" => "json", "json_parser" => "json" }, [])
+        ])
+      create_driver(conf)
+    end
+
+    test "has_router? is false (the event_emitter helper changes the shutdown order and breaks input metrics)" do
+      d = create_json_driver
+      assert_false d.instance.has_router?
+    end
+
+    test "record that fails formatting is routed to @ERROR via context_router and not written to the chunk" do
+      d = create_json_driver
+      router = ErrorEventRouterStub.new
+      d.instance.context_router = router
+      time = event_time("2017-01-24 13:10:30 -0700")
+      record = broken_record
+
+      result = d.instance.format("test.now", time, record)
+
+      assert_nil result
+
+      assert_equal 1, router.error_events.size
+      tag, t, rec, err = router.error_events.first
+      assert_equal "test.now", tag
+      assert_equal time, t
+      assert_equal record, rec
+      assert_equal JSON::GeneratorError, err.class
+
+      # Fluentd itself logs the error event (RootAgent#emit_error_event),
+      # so the plugin must not log its own warning on this path.
+      logs = d.instance.log.out.logs
+      assert_false logs.any? { |log| log.include?("unexpected error while formatting events") }
+    end
+
+    test "the original tag and a copy of the original record are sent to @ERROR" do
+      conf = config_element(
+        "ROOT", "", {
+          "host" => "namenode.local",
+          "path" => "/hdfs/path/file.%Y%m%d.log",
+          "remove_prefix" => "app"
+        }, [
+          config_element("inject", "", { "hostname_key" => "hostname" }, []),
+          config_element("format", "", { "@type" => "json" }, [])
+        ])
+      d = create_driver(conf)
+      router = ErrorEventRouterStub.new
+      d.instance.context_router = router
+      time = event_time("2017-01-24 13:10:30 -0700")
+      record = broken_record
+
+      result = d.instance.format("app.t", time, record)
+
+      assert_nil result
+      assert_equal 1, router.error_events.size
+      tag, t, rec, err = router.error_events.first
+      # remove_prefix must not rewrite the tag sent to @ERROR, so that
+      # <match app.**> in <label @ERROR> still matches
+      assert_equal "app.t", tag
+      # <inject> fields must not be added to the record sent to @ERROR
+      assert_equal record, rec
+      assert_false rec.key?("hostname")
+      # the record sent to @ERROR must be a copy: the @ERROR pipeline may
+      # mutate it, and other stores of a copy share the original object
+      assert_not_same record, rec
+    end
+
+    test "a nil tag is sent to @ERROR as an empty string" do
+      d = create_json_driver
+      router = ErrorEventRouterStub.new
+      d.instance.context_router = router
+      time = event_time("2017-01-24 13:10:30 -0700")
+      record = broken_record
+
+      result = d.instance.format(nil, time, record)
+
+      assert_nil result
+      assert_equal 1, router.error_events.size
+      tag, = router.error_events.first
+      # tag can be nil, and filters like record_transformer fail with a nil
+      # tag, so @ERROR must receive an empty string instead
+      assert_equal "", tag
+    end
+
+    test "well-formed records are formatted normally" do
+      conf = config_element(
+        "ROOT", "", {
+          "host" => "namenode.local",
+          "path" => "/hdfs/path/file.%Y%m%d.log"
+        }, [
+          config_element("format", "", { "@type" => "json", "json_parser" => "json", "newline" => "lf" }, [])
+        ])
+      d = create_driver(conf)
+      router = ErrorEventRouterStub.new
+      d.instance.context_router = router
+      time = event_time("2017-01-24 13:10:30 -0700")
+
+      result = d.instance.format("test.now", time, { "message" => "hello" })
+
+      assert_equal "{\"message\":\"hello\"}\n", result
+      assert_empty router.error_events
+    end
+  end
+
+  sub_test_case "format failure with a real RootAgent" do
+    # The router of the test driver does not send events back to the plugin
+    # and does not log like RootAgent#emit_error_event, so these tests build
+    # a real Fluent::RootAgent.
+    def broken_record
+      { "message" => "\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81".force_encoding("ASCII-8BIT") }
+    end
+
+    def webhdfs_element(name, tag, conf_params = {})
+      config_element(name, tag, {
+        "@type" => "webhdfs",
+        "host" => "localhost",
+        "port" => 1,
+        "path" => "/hdfs/path/file.%Y%m%d.log",
+        "ignore_start_check_error" => "true"
+      }.merge(conf_params), [
+        config_element("format", "", { "@type" => "json" }, []),
+        config_element("buffer", "", { "flush_at_shutdown" => "false" }, [])
+      ])
+    end
+
+    def webhdfs_match(conf_params = {})
+      webhdfs_element("match", "**", conf_params)
+    end
+
+    def webhdfs_store(conf_params = {})
+      webhdfs_element("store", "", conf_params)
+    end
+
+    def create_root_agent(elements)
+      logdev = Fluent::Test::DummyLogDevice.new
+      logger = ServerEngine::DaemonLogger.new(logdev, log_level: ServerEngine::DaemonLogger::INFO)
+      log = Fluent::Log.new(logger)
+      $log = log # plugins created by the agent log to $log by default
+      agent = Fluent::RootAgent.new(log: log)
+      # the plugin and the relabel output look up the root agent via Fluent::Engine
+      stub(Fluent::Engine).root_agent { agent }
+      agent.configure(config_element("ROOT", "", {}, elements))
+      [agent, logdev]
+    end
+
+    def start_agent(agent, *outputs)
+      outputs.each { |o| stub(o).namenode_available { true } }
+      agent.start
+    end
+
+    test "format failure in <label @ERROR> does not recurse until SystemStackError" do
+      agent, logdev = create_root_agent([
+        config_element("label", "@ERROR", {}, [webhdfs_match])
+      ])
+      webhdfs = agent.labels["@ERROR"].outputs.first
+      start_agent(agent, webhdfs)
+      begin
+        time = event_time("2017-01-24 13:10:30 -0700")
+        assert_nothing_raised do
+          agent.emit_error_event("test", time, broken_record, StandardError.new("boom"))
+        end
+
+        # the failure is logged once and the record is not sent to @ERROR again
+        assert_equal 1, logdev.logs.count { |l| l.include?("unexpected error while formatting events") }
+        assert_equal 1, logdev.logs.count { |l| l.include?("send an error event to @ERROR") }
+      ensure
+        agent.shutdown
+      end
+    end
+
+    test "good records in the same batch are kept when one record fails in <label @ERROR>" do
+      agent, logdev = create_root_agent([
+        config_element("label", "@ERROR", {}, [webhdfs_match])
+      ])
+      webhdfs = agent.labels["@ERROR"].outputs.first
+      start_agent(agent, webhdfs)
+      begin
+        # use the current time so the chunk is not enqueued during the test
+        time = Fluent::EventTime.now
+        es = Fluent::ArrayEventStream.new([
+          [time, { "message" => "hello" }],
+          [time, broken_record],
+          [time, { "message" => "bye" }]
+        ])
+        assert_nothing_raised do
+          agent.error_collector.emit_stream("test", es)
+        end
+
+        # only the broken record is dropped; the good ones are staged in the buffer
+        stage = webhdfs.buffer.stage
+        assert_equal 1, stage.size
+        content = stage.values.first.read
+        assert_true content.include?("hello")
+        assert_true content.include?("bye")
+        assert_equal 1, logdev.logs.count { |l| l.include?("unexpected error while formatting events") }
+      ensure
+        agent.shutdown
+      end
+    end
+
+    test "format failure does not recurse when <label @ERROR> relabels to another label with webhdfs" do
+      agent, logdev = create_root_agent([
+        config_element("label", "@ERROR", {}, [
+          config_element("match", "**", { "@type" => "relabel", "@label" => "@WEBHDFS" }, [])
+        ]),
+        config_element("label", "@WEBHDFS", {}, [webhdfs_match])
+      ])
+      webhdfs = agent.labels["@WEBHDFS"].outputs.first
+      start_agent(agent, webhdfs)
+      begin
+        time = event_time("2017-01-24 13:10:30 -0700")
+        assert_nothing_raised do
+          agent.emit_error_event("test", time, broken_record, StandardError.new("boom"))
+        end
+
+        # the record goes around once more; the re-entered failure stops the loop
+        assert_equal 1, logdev.logs.count { |l| l.include?("unexpected error while formatting events") }
+        assert_equal 2, logdev.logs.count { |l| l.include?("send an error event to @ERROR") }
+      ensure
+        agent.shutdown
+      end
+    end
+
+    test "a thread key shared by all instances stops cross-instance recursion through a copy with two webhdfs stores" do
+      agent, logdev = create_root_agent([
+        config_element("label", "@ERROR", {}, [
+          config_element("match", "**", { "@type" => "relabel", "@label" => "@WEBHDFS" }, [])
+        ]),
+        config_element("label", "@WEBHDFS", {}, [
+          config_element("match", "**", { "@type" => "copy" }, [
+            webhdfs_store,
+            webhdfs_store
+          ])
+        ])
+      ])
+      copy = agent.labels["@WEBHDFS"].outputs.first
+      start_agent(agent, *copy.instance_variable_get(:@stores))
+      begin
+        time = event_time("2017-01-24 13:10:30 -0700")
+        assert_nothing_raised do
+          agent.emit_error_event("test", time, broken_record, StandardError.new("boom"))
+        end
+
+        # the first emit plus one re-emit per store: while the shared flag is
+        # set, no webhdfs output in this thread emits an error event again,
+        # so the re-entered failures drop the record instead of sending it
+        # around the labels again
+        assert_equal 3, logdev.logs.count { |l| l.include?("send an error event to @ERROR") }
+      ensure
+        agent.shutdown
+      end
+    end
+
+    test "suppress_log_broken_string true logs nothing for a broken record" do
+      agent, logdev = create_root_agent([webhdfs_match("suppress_log_broken_string" => "true")])
+      webhdfs = agent.outputs.first
+      start_agent(agent, webhdfs)
+      begin
+        logdev.reset
+        time = event_time("2017-01-24 13:10:30 -0700")
+        agent.event_router.emit("test", time, broken_record)
+
+        assert_false logdev.logs.any? { |l|
+          l.include?("dump an error event") ||
+          l.include?("send an error event") ||
+          l.include?("unexpected error while formatting events")
+        }
+      ensure
+        agent.shutdown
+      end
+    end
+
+    test "suppress_log_broken_string false logs exactly one warning, logged by Fluentd itself" do
+      agent, logdev = create_root_agent([webhdfs_match])
+      webhdfs = agent.outputs.first
+      start_agent(agent, webhdfs)
+      begin
+        logdev.reset
+        time = event_time("2017-01-24 13:10:30 -0700")
+        agent.event_router.emit("test", time, broken_record)
+
+        warns = logdev.logs.select { |l|
+          l.include?("dump an error event") || l.include?("unexpected error while formatting events")
+        }
+        assert_equal 1, warns.size
+        assert_true warns.first.include?("dump an error event")
+      ensure
+        agent.shutdown
       end
     end
   end
