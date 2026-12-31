@@ -315,7 +315,7 @@ For example, `@type file` with its default format fails for such a record, so do
 
 This loop is caused by Fluentd itself, not by this plugin: two `@type file` outputs without webhdfs do the same thing.
 
-To save the records of `@ERROR` with this plugin, put it in `<label @ERROR>` itself, not in another label. A `<store>` of `@type copy` in `<label @ERROR>` is fine. In another label, a record that fails again is sent to `@ERROR` again. With a buffered output such as `@type buffer` in between, this repeats until Fluentd stops.
+To save the records of `@ERROR` with this plugin, put it in `<label @ERROR>` itself, not in another label. A `<store>` of `@type copy` in `<label @ERROR>` is fine. In another label, a record that fails again is sent to `@ERROR` again. With a buffered output such as `@type buffer` in between, this repeats without end. With a file buffer, it continues after a restart.
 
 ## TODO
 
