@@ -651,8 +651,8 @@ class WebHDFSOutputTest < Test::Unit::TestCase
       { "message" => "\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81".force_encoding("ASCII-8BIT") }
     end
 
-    def webhdfs_match(conf_params = {})
-      config_element("match", "**", {
+    def webhdfs_element(name, tag, conf_params = {})
+      config_element(name, tag, {
         "@type" => "webhdfs",
         "host" => "localhost",
         "port" => 1,
@@ -662,6 +662,14 @@ class WebHDFSOutputTest < Test::Unit::TestCase
         config_element("format", "", { "@type" => "json" }, []),
         config_element("buffer", "", { "flush_at_shutdown" => "false" }, [])
       ])
+    end
+
+    def webhdfs_match(conf_params = {})
+      webhdfs_element("match", "**", conf_params)
+    end
+
+    def webhdfs_store(conf_params = {})
+      webhdfs_element("store", "", conf_params)
     end
 
     def create_root_agent(elements)
@@ -749,6 +757,36 @@ class WebHDFSOutputTest < Test::Unit::TestCase
         # the record goes around once more; the re-entered failure stops the loop
         assert_equal 1, logdev.logs.count { |l| l.include?("unexpected error while formatting events") }
         assert_equal 2, logdev.logs.count { |l| l.include?("send an error event to @ERROR") }
+      ensure
+        agent.shutdown
+      end
+    end
+
+    test "a thread key shared by all instances stops cross-instance recursion through a copy with two webhdfs stores" do
+      agent, logdev = create_root_agent([
+        config_element("label", "@ERROR", {}, [
+          config_element("match", "**", { "@type" => "relabel", "@label" => "@WEBHDFS" }, [])
+        ]),
+        config_element("label", "@WEBHDFS", {}, [
+          config_element("match", "**", { "@type" => "copy" }, [
+            webhdfs_store,
+            webhdfs_store
+          ])
+        ])
+      ])
+      copy = agent.labels["@WEBHDFS"].outputs.first
+      start_agent(agent, *copy.instance_variable_get(:@stores))
+      begin
+        time = event_time("2017-01-24 13:10:30 -0700")
+        assert_nothing_raised do
+          agent.emit_error_event("test", time, broken_record, StandardError.new("boom"))
+        end
+
+        # the first emit plus one re-emit per store: while the shared flag is
+        # set, no webhdfs output in this thread emits an error event again,
+        # so the re-entered failures drop the record instead of sending it
+        # around the labels again
+        assert_equal 3, logdev.logs.count { |l| l.include?("send an error event to @ERROR") }
       ensure
         agent.shutdown
       end

@@ -13,6 +13,13 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
 
   helpers :inject, :formatter, :compat_parameters
 
+  # Per-thread flag shared by all webhdfs instances to detect re-entry from
+  # our own emit_error_event call (see #format). While the flag is set, no
+  # webhdfs output in the same thread emits an error event again, so
+  # instances in the @ERROR path cannot send the same record around the
+  # labels forever.
+  EMIT_ERROR_EVENT_THREAD_KEY = :webhdfs_emit_error_event
+
   desc 'WebHDFS/HttpFs host'
   config_param :host, :string, default: nil
   desc 'WebHDFS/HttpFs port'
@@ -107,9 +114,6 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
     @header_separator = @field_separator = nil # TODO: deprecated
     @write_failures = 0
     @write_failures_mutex = Mutex.new
-    # Per-thread, per-instance flag to detect re-entry from our own
-    # emit_error_event call (see #format).
-    @emit_error_event_thread_key = :"webhdfs_emit_error_event_#{object_id}"
   end
 
   def configure(conf)
@@ -416,20 +420,21 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
     router = context_router
     if router.nil? ||
        router.equal?(Fluent::Engine.root_agent&.error_collector) ||
-       Thread.current.thread_variable_get(@emit_error_event_thread_key)
-      # This output is in <label @ERROR> (directly, or via a relabel back to
-      # this output): emitting the record again would recurse until
-      # SystemStackError, so log the failure and drop the record.
+       Thread.current.thread_variable_get(EMIT_ERROR_EVENT_THREAD_KEY)
+      # This output is in <label @ERROR> (directly, or via a relabel), or
+      # another webhdfs output in this thread is already emitting an error
+      # event: emitting the record again would recurse until SystemStackError,
+      # so log the failure and drop the record.
       log.warn "unexpected error while formatting events, ignored", tag: tag, record: record, error: e
       return nil
     end
 
     begin
-      Thread.current.thread_variable_set(@emit_error_event_thread_key, true)
+      Thread.current.thread_variable_set(EMIT_ERROR_EVENT_THREAD_KEY, true)
       # RootAgent#emit_error_event logs the failure itself.
       router.emit_error_event(tag, time, record.dup, e)
     ensure
-      Thread.current.thread_variable_set(@emit_error_event_thread_key, nil)
+      Thread.current.thread_variable_set(EMIT_ERROR_EVENT_THREAD_KEY, nil)
     end
     nil
   end
