@@ -432,7 +432,8 @@ class Fluent::Plugin::WebHDFSOutput < Fluent::Plugin::Output
     begin
       Thread.current.thread_variable_set(EMIT_ERROR_EVENT_THREAD_KEY, true)
       # RootAgent#emit_error_event logs the failure itself.
-      router.emit_error_event(tag, time, record.dup, e)
+      # tag can be nil, and filters like record_transformer fail with a nil tag.
+      router.emit_error_event(tag.to_s, time, record.dup, e)
     ensure
       Thread.current.thread_variable_set(EMIT_ERROR_EVENT_THREAD_KEY, nil)
     end

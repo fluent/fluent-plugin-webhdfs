@@ -623,6 +623,23 @@ class WebHDFSOutputTest < Test::Unit::TestCase
       assert_not_same record, rec
     end
 
+    test "a nil tag is sent to @ERROR as an empty string" do
+      d = create_json_driver
+      router = ErrorEventRouterStub.new
+      d.instance.context_router = router
+      time = event_time("2017-01-24 13:10:30 -0700")
+      record = broken_record
+
+      result = d.instance.format(nil, time, record)
+
+      assert_nil result
+      assert_equal 1, router.error_events.size
+      tag, = router.error_events.first
+      # tag can be nil, and filters like record_transformer fail with a nil
+      # tag, so @ERROR must receive an empty string instead
+      assert_equal "", tag
+    end
+
     test "well-formed records are formatted normally" do
       conf = config_element(
         "ROOT", "", {
