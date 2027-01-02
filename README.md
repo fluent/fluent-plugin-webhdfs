@@ -299,7 +299,7 @@ With unstable datanodes that frequently downs, appending over WebHDFS may produc
 
 ### Notes on `<label @ERROR>`
 
-When a record cannot be formatted, this plugin sends the record to `<label @ERROR>` instead of dropping it. The output in `<label @ERROR>` must be able to format the failed record. If its format fails again, Fluentd sends the record to `@ERROR` again and again, and the worker stops with `SystemStackError`.
+When a record cannot be formatted, this plugin sends the record to `<label @ERROR>` instead of dropping it. The filters and the output in `<label @ERROR>` must be able to handle the failed record. If one of them raises an error, Fluentd sends the record to `@ERROR` again and again, and the worker stops with `SystemStackError`.
 
 For example, `@type file` with its default format fails for such a record, so don't use it as-is in `<label @ERROR>`. Use a format that can handle the failed record, e.g. `@type hash`:
 
@@ -315,7 +315,7 @@ For example, `@type file` with its default format fails for such a record, so do
 
 This loop is caused by Fluentd itself, not by this plugin: two `@type file` outputs without webhdfs do the same thing.
 
-To save the records of `@ERROR` with this plugin, put it in `<label @ERROR>` itself, not in another label. A `<store>` of `@type copy` in `<label @ERROR>` is fine. In another label, a record that fails again is sent to `@ERROR` again. With a buffered output such as `@type buffer` in between, this repeats until Fluentd stops.
+To save the records of `@ERROR` with this plugin, put it in `<label @ERROR>` itself, not in another label. A `<store>` of `@type copy` in `<label @ERROR>` is fine. In another label, a record that fails again is sent to `@ERROR` again. With a buffered output such as `@type buffer` in between, this repeats without end. With a file buffer, it continues after a restart.
 
 ## TODO
 
